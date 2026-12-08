@@ -1,0 +1,31 @@
+name: Windows Build (.exe)
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run tests
+        run: cargo test -p snake-core -p snake-mcp
+      - name: Build Windows binaries
+        run: cargo build --release --workspace
+      - name: Package Windows artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-win | Out-Null
+          Copy-Item target/release/retro-snake.exe dist-win/
+          Copy-Item target/release/retro-snake-mcp.exe dist-win/
+          Copy-Item README.md dist-win/
+      - name: Upload Windows .exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: retro-snake-windows-x64
+          path: dist-win/

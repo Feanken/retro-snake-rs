@@ -1,0 +1,13 @@
+[package]
+name = "snake-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "retro-snake"
+path = "src/main.rs"
+
+[dependencies]
+macroquad = "0.4"
+snake-core = { path = "../snake-core" }

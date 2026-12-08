@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "feat/**", "feature/**"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  test-and-wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Run unit tests (core + MCP)
+        run: cargo test -p snake-core -p snake-mcp
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Build WASM binary
+        run: cargo build -p snake-app --target wasm32-unknown-unknown --release
