@@ -262,11 +262,14 @@ async fn main() {
             rgb(theme.food),
         );
 
-        // Draw Bonus Food
+        // Draw Bonus Food & countdown bar
         if let Some(bonus) = game.bonus_food {
             let bx = gx + bonus.pos.x as f32 * cell_size + cell_size * 0.5;
             let by = gy + bonus.pos.y as f32 * cell_size + cell_size * 0.5;
             draw_circle(bx, by, cell_size * 0.38, rgb(theme.bonus_food));
+
+            let ratio = (bonus.ticks_remaining as f32 / 32.0).clamp(0.0, 1.0);
+            draw_rectangle(gx, gy - 6.0, grid_w * ratio, 3.0, rgb(theme.bonus_food));
         }
 
         // Draw Snake
@@ -286,6 +289,30 @@ async fn main() {
                 (cell_size - inset * 2.0).max(3.0),
                 col,
             );
+
+            if idx == 0 && cell_size >= 8.0 {
+                let eye_r = (cell_size * 0.11).max(1.5);
+                let (e1, e2) = match game.direction {
+                    Direction::Up => (
+                        (sx + cell_size * 0.30, sy + cell_size * 0.28),
+                        (sx + cell_size * 0.70, sy + cell_size * 0.28),
+                    ),
+                    Direction::Down => (
+                        (sx + cell_size * 0.30, sy + cell_size * 0.72),
+                        (sx + cell_size * 0.70, sy + cell_size * 0.72),
+                    ),
+                    Direction::Left => (
+                        (sx + cell_size * 0.28, sy + cell_size * 0.30),
+                        (sx + cell_size * 0.28, sy + cell_size * 0.70),
+                    ),
+                    Direction::Right => (
+                        (sx + cell_size * 0.72, sy + cell_size * 0.30),
+                        (sx + cell_size * 0.72, sy + cell_size * 0.70),
+                    ),
+                };
+                draw_circle(e1.0, e1.1, eye_r, rgb(theme.screen_bg));
+                draw_circle(e2.0, e2.1, eye_r, rgb(theme.screen_bg));
+            }
         }
 
         // Overlays (Menu / Paused / Game Over)
