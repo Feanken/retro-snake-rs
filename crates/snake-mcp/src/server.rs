@@ -209,8 +209,18 @@ impl McpServer {
             },
             {
                 "name": "get_stats",
-                "description": "Get compact gameplay statistics (score, high_score, length, foods_eaten, ticks, speed, mode, status).",
+                "description": "Get compact gameplay statistics (score, high_score, combo, length, foods_eaten, ticks, speed, mode, status, achievements).",
                 "inputSchema": { "type": "object", "properties": {} }
+            },
+            {
+                "name": "auto_step",
+                "description": "Run built-in smart autopilot for N ticks, choosing safe moves toward food.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "steps": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 }
+                    }
+                }
             }
         ])
     }
@@ -314,17 +324,62 @@ impl McpServer {
                 let stats = json!({
                     "score": self.game.score,
                     "high_score": self.game.high_score,
+                    "combo": self.game.combo,
                     "length": self.game.snake.len(),
                     "foods_eaten": self.game.foods_eaten,
                     "ticks": self.game.ticks,
                     "speed_level": self.game.config.speed_level,
                     "mode": self.game.config.mode,
+                    "maze": self.game.config.maze,
                     "status": self.game.status,
+                    "achievements": self.game.unlocked_achievements,
                 });
                 Self::ok_text(serde_json::to_string_pretty(&stats).unwrap_or_default())
             }
+            "auto_step" => {
+                let steps = args
+                    .get("steps")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(10)
+                    .clamp(1, 100);
+                let mut events = Vec::with_capacity(steps as usize);
+                for _ in 0..steps {
+                    if let Some(best_dir) = self.pick_autopilot_dir() {
+                        self.game.queue_direction(best_dir);
+                    }
+                    let ev = self.game.tick();
+                    events.push(ev);
+                    if matches!(
+                        ev,
+                        snake_core::TickEvent::GameOver | snake_core::TickEvent::Ignored
+                    ) {
+                        break;
+                    }
+                }
+                Self::ok_text(format!(
+                    "Autopilot events: {:?}\n\n{}",
+                    events,
+                    self.game.render_ascii()
+                ))
+            }
             _ => Self::err_text(format!("Unknown tool: {name}")),
         }
+    }
+
+    fn pick_autopilot_dir(&self) -> Option<Direction> {
+        let head = self.game.snake.front().copied()?;
+        let target = self
+            .game
+            .bonus_food
+            .map(|b| b.pos)
+            .unwrap_or(self.game.food);
+        let valid = self.game.valid_directions();
+        valid.into_iter().min_by_key(|dir| {
+            let (dx, dy) = dir.delta();
+            let nx = (head.x + dx).rem_euclid(self.game.config.width);
+            let ny = (head.y + dy).rem_euclid(self.game.config.height);
+            (nx - target.x).abs() + (ny - target.y).abs()
+        })
     }
 
     fn parse_dir(s: &str) -> Option<Direction> {
@@ -412,5 +467,21 @@ mod tests {
             .unwrap();
         let mv: Value = serde_json::from_str(&moves_resp).unwrap();
         assert_eq!(mv["result"]["isError"], false);
+    }
+
+    #[test]
+    fn mcp_autopilot_advances_game() {
+        let mut srv = McpServer::new();
+        srv.handle_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"new_game","arguments":{"mode":"wrap"}}}"#,
+        );
+        let auto_resp = srv
+            .handle_line(
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"auto_step","arguments":{"steps":15}}}"#,
+            )
+            .unwrap();
+        let av: Value = serde_json::from_str(&auto_resp).unwrap();
+        assert_eq!(av["result"]["isError"], false);
+        assert_eq!(srv.game.ticks, 15);
     }
 }
