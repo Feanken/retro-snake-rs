@@ -764,4 +764,46 @@ mod tests {
             .unlocked_achievements
             .contains(&Achievement::CenturyClub));
     }
+
+    #[test]
+    fn all_maze_presets_keep_spawn_clear() {
+        for maze in [
+            MazePreset::None,
+            MazePreset::Box,
+            MazePreset::Tunnel,
+            MazePreset::Pillars,
+        ] {
+            let cfg = GameConfig {
+                maze,
+                ..GameConfig::default()
+            };
+            let game = SnakeGame::with_seed(cfg, 11);
+            for seg in &game.snake {
+                assert!(!game.obstacles.contains(seg));
+            }
+            assert!(!game.obstacles.contains(&game.food));
+        }
+    }
+
+    #[test]
+    fn combo_expires_after_24_ticks() {
+        let cfg = GameConfig {
+            mode: GameMode::WrapAround,
+            ..GameConfig::default()
+        };
+        let mut game = SnakeGame::with_seed(cfg, 77);
+        game.start();
+        let head = *game.snake.front().unwrap();
+        game.food = Point::new(head.x + 1, head.y);
+        assert_eq!(game.tick(), TickEvent::AteFood);
+        assert_eq!(game.combo, 1);
+
+        // Move food out of the way and tick 24 times.
+        game.food = Point::new(0, 0);
+        for _ in 0..24 {
+            game.tick();
+        }
+        assert_eq!(game.combo, 0);
+        assert_eq!(game.combo_ticks_remaining, 0);
+    }
 }
