@@ -1,5 +1,8 @@
+mod sound;
+
 use macroquad::prelude::*;
 use snake_core::{Direction, GameConfig, GameStatus, RetroTheme, SnakeGame, ThemeId, TickEvent};
+use sound::RetroSound;
 
 fn rgb(c: [u8; 3]) -> Color {
     Color::from_rgba(c[0], c[1], c[2], 255)
@@ -13,7 +16,7 @@ fn window_conf() -> Conf {
     Conf {
         window_title: "Retro Snake 2000s".to_owned(),
         window_width: 520,
-        window_height: 760,
+        window_height: 780,
         window_resizable: true,
         ..Default::default()
     }
@@ -30,6 +33,22 @@ impl ButtonRect {
     fn contains(&self, px: f32, py: f32) -> bool {
         px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
     }
+}
+
+struct FloatingPopup {
+    grid_x: f32,
+    grid_y: f32,
+    text: String,
+    ttl: f32,
+    max_ttl: f32,
+}
+
+struct PixelParticle {
+    grid_x: f32,
+    grid_y: f32,
+    vx: f32,
+    vy: f32,
+    ttl: f32,
 }
 
 fn draw_button(rect: &ButtonRect, label: &str, bg: Color, border: Color, fg: Color) -> bool {
@@ -49,7 +68,7 @@ fn draw_button(rect: &ButtonRect, label: &str, bg: Color, border: Color, fg: Col
     draw_rectangle(rect.x, rect.y, rect.w, rect.h, fill);
     draw_rectangle_lines(rect.x, rect.y, rect.w, rect.h, 2.0, border);
 
-    let font_size = (rect.h * 0.42).clamp(13.0, 20.0);
+    let font_size = (rect.h * 0.42).clamp(12.0, 19.0);
     let dims = measure_text(label, None, font_size as u16, 1.0);
     draw_text(
         label,
@@ -62,12 +81,38 @@ fn draw_button(rect: &ButtonRect, label: &str, bg: Color, border: Color, fg: Col
     hovered && is_mouse_button_pressed(MouseButton::Left)
 }
 
+fn spawn_eat_burst(particles: &mut Vec<PixelParticle>, gx: f32, gy: f32) {
+    let dirs = [
+        (-2.2, -1.8),
+        (2.2, -1.8),
+        (-2.0, 2.0),
+        (2.0, 2.0),
+        (0.0, -2.6),
+        (2.6, 0.0),
+    ];
+    for (vx, vy) in dirs {
+        particles.push(PixelParticle {
+            grid_x: gx + 0.5,
+            grid_y: gy + 0.5,
+            vx,
+            vy,
+            ttl: 0.35,
+        });
+    }
+}
+
 #[macroquad::main(window_conf)]
 async fn main() {
     let mut game = SnakeGame::new(GameConfig::default());
     let mut theme_id = ThemeId::NokiaLcd;
+    let mut sfx = RetroSound::init().await;
+
     let mut accumulator = 0.0f32;
     let mut flash_timer = 0.0f32;
+    let mut shake_timer = 0.0f32;
+    let mut toast: Option<(String, f32)> = None;
+    let mut popups: Vec<FloatingPopup> = Vec::new();
+    let mut particles: Vec<PixelParticle> = Vec::new();
     let mut swipe_start: Option<(f32, f32)> = None;
 
     loop {
@@ -77,10 +122,34 @@ async fn main() {
         if flash_timer > 0.0 {
             flash_timer = (flash_timer - dt).max(0.0);
         }
+        if shake_timer > 0.0 {
+            shake_timer = (shake_timer - dt).max(0.0);
+        }
+        if let Some((_, ref mut ttl)) = toast {
+            *ttl -= dt;
+            if *ttl <= 0.0 {
+                toast = None;
+            }
+        }
+        for p in &mut popups {
+            p.ttl -= dt;
+            p.grid_y -= dt * 1.4;
+        }
+        popups.retain(|p| p.ttl > 0.0);
+
+        for pt in &mut particles {
+            pt.ttl -= dt;
+            pt.grid_x += pt.vx * dt;
+            pt.grid_y += pt.vy * dt;
+        }
+        particles.retain(|pt| pt.ttl > 0.0);
 
         // Keyboard input
         if is_key_pressed(KeyCode::T) {
             theme_id = theme_id.next();
+        }
+        if is_key_pressed(KeyCode::V) {
+            sfx.muted = !sfx.muted;
         }
         if is_key_pressed(KeyCode::M) {
             let next_mode = game.config.mode.toggle();
@@ -110,6 +179,8 @@ async fn main() {
                 GameStatus::Menu | GameStatus::GameOver => {
                     game.start();
                     accumulator = 0.0;
+                    popups.clear();
+                    particles.clear();
                 }
                 GameStatus::Paused => game.toggle_pause(),
                 GameStatus::Playing => {}
@@ -117,13 +188,21 @@ async fn main() {
         }
 
         if is_key_pressed(KeyCode::Up) || is_key_pressed(KeyCode::W) {
-            game.queue_direction(Direction::Up);
+            if game.queue_direction(Direction::Up) {
+                sfx.play_turn();
+            }
         } else if is_key_pressed(KeyCode::Down) || is_key_pressed(KeyCode::S) {
-            game.queue_direction(Direction::Down);
+            if game.queue_direction(Direction::Down) {
+                sfx.play_turn();
+            }
         } else if is_key_pressed(KeyCode::Left) || is_key_pressed(KeyCode::A) {
-            game.queue_direction(Direction::Left);
+            if game.queue_direction(Direction::Left) {
+                sfx.play_turn();
+            }
         } else if is_key_pressed(KeyCode::Right) || is_key_pressed(KeyCode::D) {
-            game.queue_direction(Direction::Right);
+            if game.queue_direction(Direction::Right) {
+                sfx.play_turn();
+            }
         }
 
         // Fixed-timestep simulation
@@ -133,8 +212,48 @@ async fn main() {
             while accumulator >= interval {
                 accumulator -= interval;
                 let ev = game.tick();
-                if matches!(ev, TickEvent::AteFood | TickEvent::AteBonusFood) {
-                    flash_timer = 0.12;
+                match ev {
+                    TickEvent::AteFood => {
+                        flash_timer = 0.12;
+                        sfx.play_eat();
+                        if let Some(head) = game.snake.front() {
+                            spawn_eat_burst(&mut particles, head.x as f32, head.y as f32);
+                            let label = if game.combo > 1 {
+                                format!("+{} x{}", game.last_points_earned, game.combo)
+                            } else {
+                                format!("+{}", game.last_points_earned)
+                            };
+                            popups.push(FloatingPopup {
+                                grid_x: head.x as f32,
+                                grid_y: head.y as f32,
+                                text: label,
+                                ttl: 0.75,
+                                max_ttl: 0.75,
+                            });
+                        }
+                    }
+                    TickEvent::AteBonusFood => {
+                        flash_timer = 0.20;
+                        sfx.play_bonus();
+                        if let Some(head) = game.snake.front() {
+                            spawn_eat_burst(&mut particles, head.x as f32, head.y as f32);
+                            popups.push(FloatingPopup {
+                                grid_x: head.x as f32,
+                                grid_y: head.y as f32,
+                                text: format!("+{} BONUS!", game.last_points_earned),
+                                ttl: 0.95,
+                                max_ttl: 0.95,
+                            });
+                        }
+                    }
+                    TickEvent::GameOver => {
+                        shake_timer = 0.28;
+                        sfx.play_game_over();
+                    }
+                    TickEvent::Moved | TickEvent::Ignored => {}
+                }
+                if let Some(ach) = game.recent_unlock {
+                    toast = Some((ach.title().to_owned(), 2.4));
                 }
                 if game.status != GameStatus::Playing {
                     break;
@@ -142,17 +261,28 @@ async fn main() {
             }
         }
 
-        // Layout calculation
+        // Layout calculation + screen shake offset
         let sw = screen_width();
         let sh = screen_height();
         clear_background(rgb(theme.shell_bg));
 
-        let shell_w = (sw - 24.0).clamp(300.0, 500.0);
-        let shell_h = (sh - 24.0).clamp(480.0, 760.0);
-        let shell_x = (sw - shell_w) * 0.5;
-        let shell_y = (sh - shell_h) * 0.5;
+        let shake_x = if shake_timer > 0.0 {
+            ((get_time() * 90.0).sin() as f32) * 5.0 * (shake_timer / 0.28)
+        } else {
+            0.0
+        };
+        let shake_y = if shake_timer > 0.0 {
+            ((get_time() * 110.0).cos() as f32) * 4.0 * (shake_timer / 0.28)
+        } else {
+            0.0
+        };
 
-        // Handheld shell & speaker grille
+        let shell_w = (sw - 24.0).clamp(300.0, 500.0);
+        let shell_h = (sh - 24.0).clamp(500.0, 770.0);
+        let shell_x = (sw - shell_w) * 0.5 + shake_x;
+        let shell_y = (sh - shell_h) * 0.5 + shake_y;
+
+        // Handheld shell, speaker grille & signal/battery header
         draw_rectangle(shell_x, shell_y, shell_w, shell_h, rgb(theme.bezel_bg));
         draw_rectangle_lines(
             shell_x,
@@ -160,7 +290,7 @@ async fn main() {
             shell_w,
             shell_h,
             3.0,
-            rgba(theme.accent, 140),
+            rgba(theme.accent, 145),
         );
 
         let grille_y = shell_y + 18.0;
@@ -172,6 +302,40 @@ async fn main() {
                 rgba(theme.text_muted, 150),
             );
         }
+        // Signal bars (left) & Battery icon (right) on bezel
+        for b in 0..4 {
+            let bh = 4.0 + b as f32 * 2.5;
+            draw_rectangle(
+                shell_x + 22.0 + b as f32 * 5.0,
+                grille_y + 5.0 - bh,
+                3.0,
+                bh,
+                rgba(theme.accent, 170),
+            );
+        }
+        let bat_x = shell_x + shell_w - 44.0;
+        draw_rectangle_lines(
+            bat_x,
+            grille_y - 5.0,
+            20.0,
+            10.0,
+            1.5,
+            rgba(theme.accent, 180),
+        );
+        draw_rectangle(
+            bat_x + 20.0,
+            grille_y - 2.5,
+            2.5,
+            5.0,
+            rgba(theme.accent, 180),
+        );
+        draw_rectangle(
+            bat_x + 2.0,
+            grille_y - 3.0,
+            15.0,
+            6.0,
+            rgba(theme.accent, 170),
+        );
 
         // LCD Screen area
         let pad = 20.0;
@@ -179,7 +343,7 @@ async fn main() {
         let lcd_y = shell_y + 36.0;
         let lcd_w = shell_w - pad * 2.0;
         let hud_h = 34.0;
-        let keypad_h = 205.0;
+        let keypad_h = 208.0;
         let lcd_h = (shell_h - 36.0 - keypad_h - 24.0).max(200.0);
 
         draw_rectangle(
@@ -200,9 +364,15 @@ async fn main() {
             1.5,
             rgba(theme.text_muted, 180),
         );
+        let combo_tag = if game.combo > 1 {
+            format!(" x{}", game.combo)
+        } else {
+            String::new()
+        };
         let hud_text = format!(
-            "SCR:{:04}  HI:{:04}  {}  S{}",
+            "SCR:{:04}{}  HI:{:04}  {}  S{}",
             game.score,
+            combo_tag,
             game.high_score,
             game.config.mode.label().to_uppercase(),
             game.config.speed_level
@@ -211,7 +381,7 @@ async fn main() {
             &hud_text,
             lcd_x + 10.0,
             lcd_y + 22.0,
-            17.0,
+            16.5,
             rgb(theme.text_primary),
         );
 
@@ -230,7 +400,6 @@ async fn main() {
         let gx = board_area_x + (board_area_w - grid_w) * 0.5;
         let gy = board_area_y + (board_area_h - grid_h) * 0.5;
 
-        // Grid border & subtle pixel matrix
         let border_col = if flash_timer > 0.0 {
             rgb(theme.accent)
         } else {
@@ -298,11 +467,18 @@ async fn main() {
             draw_rectangle(gx, gy - 6.0, grid_w * ratio, 3.0, rgb(theme.bonus_food));
         }
 
-        // Draw Snake
+        // Draw Snake (with directional eyes, animated tongue, and tapered tail)
+        let snake_len = game.snake.len();
         for (idx, seg) in game.snake.iter().enumerate() {
             let sx = gx + seg.x as f32 * cell_size;
             let sy = gy + seg.y as f32 * cell_size;
-            let inset = if idx == 0 { 1.0 } else { 2.0 };
+            let inset = if idx == 0 {
+                1.0
+            } else if idx + 1 == snake_len {
+                3.5
+            } else {
+                2.0
+            };
             let col = if idx == 0 {
                 rgb(theme.snake_head)
             } else {
@@ -338,7 +514,53 @@ async fn main() {
                 };
                 draw_circle(e1.0, e1.1, eye_r, rgb(theme.screen_bg));
                 draw_circle(e2.0, e2.1, eye_r, rgb(theme.screen_bg));
+
+                // Animated flicking tongue
+                if game.status == GameStatus::Playing && ((get_time() * 4.0).sin() > 0.35) {
+                    let (dx, dy) = game.direction.delta();
+                    let tx0 = sx + cell_size * 0.5 + dx as f32 * cell_size * 0.45;
+                    let ty0 = sy + cell_size * 0.5 + dy as f32 * cell_size * 0.45;
+                    let tx1 = tx0 + dx as f32 * cell_size * 0.25;
+                    let ty1 = ty0 + dy as f32 * cell_size * 0.25;
+                    draw_line(tx0, ty0, tx1, ty1, 1.8, rgb(theme.food));
+                }
             }
+        }
+
+        // Eat sparkle particles
+        for pt in &particles {
+            let px = gx + pt.grid_x * cell_size;
+            let py = gy + pt.grid_y * cell_size;
+            let alpha = ((pt.ttl / 0.35) * 255.0).clamp(0.0, 255.0) as u8;
+            draw_rectangle(px - 2.0, py - 2.0, 4.0, 4.0, rgba(theme.food, alpha));
+        }
+
+        // Floating score popups
+        for p in &popups {
+            let px = gx + p.grid_x * cell_size;
+            let py = gy + p.grid_y * cell_size;
+            let alpha = ((p.ttl / p.max_ttl) * 255.0).clamp(0.0, 255.0) as u8;
+            draw_text(&p.text, px, py, 15.0, rgba(theme.text_primary, alpha));
+        }
+
+        // Achievement Toast Banner
+        if let Some((ref title, ttl)) = toast {
+            let alpha = ((ttl * 2.0).min(1.0) * 230.0) as u8;
+            draw_rectangle(
+                gx + 8.0,
+                gy + 6.0,
+                grid_w - 16.0,
+                22.0,
+                rgba(theme.text_primary, alpha),
+            );
+            let t_dim = measure_text(title, None, 14, 1.0);
+            draw_text(
+                title,
+                gx + (grid_w - t_dim.width) * 0.5,
+                gy + 21.0,
+                14.0,
+                rgb(theme.screen_bg),
+            );
         }
 
         // Overlays (Menu / Paused / Game Over)
@@ -348,15 +570,17 @@ async fn main() {
                 GameStatus::Menu => (
                     "SNAKE 2000s",
                     "Press SPACE / ENTER or START",
-                    "[M] Mode  [1-5] Speed  [T] Theme",
+                    "[M] Mode [L] Maze [1-5] Spd [V] SFX",
                 ),
-                GameStatus::Paused => {
-                    ("PAUSED", "Press P / SPACE to Resume", "[M] Mode  [T] Theme")
-                }
+                GameStatus::Paused => (
+                    "PAUSED",
+                    "Press P / SPACE to Resume",
+                    "[M] Mode [L] Maze [T] Theme [V] SFX",
+                ),
                 GameStatus::GameOver => (
                     "GAME OVER",
                     "Press SPACE / ENTER or START",
-                    "Try again for a new High Score!",
+                    "Swipe LCD or use D-Pad to play!",
                 ),
                 GameStatus::Playing => ("", "", ""),
             };
@@ -365,7 +589,7 @@ async fn main() {
             draw_text(
                 title,
                 gx + (grid_w - t_dim.width) * 0.5,
-                gy + grid_h * 0.40,
+                gy + grid_h * 0.38,
                 28.0,
                 rgb(theme.text_primary),
             );
@@ -373,29 +597,29 @@ async fn main() {
             draw_text(
                 sub1,
                 gx + (grid_w - s1_dim.width) * 0.5,
-                gy + grid_h * 0.54,
+                gy + grid_h * 0.52,
                 16.0,
                 rgb(theme.text_primary),
             );
-            let s2_dim = measure_text(sub2, None, 14, 1.0);
+            let s2_dim = measure_text(sub2, None, 13, 1.0);
             draw_text(
                 sub2,
                 gx + (grid_w - s2_dim.width) * 0.5,
-                gy + grid_h * 0.65,
-                14.0,
+                gy + grid_h * 0.64,
+                13.0,
                 rgb(theme.text_muted),
             );
         }
 
         // Handheld Keypad (D-Pad + Action Buttons)
-        let kp_y = lcd_y + lcd_h + 16.0;
+        let kp_y = lcd_y + lcd_h + 14.0;
         let btn_bg = rgb(theme.shell_bg);
         let btn_border = rgba(theme.accent, 180);
         let btn_fg = rgb(theme.accent);
 
         // D-Pad on the left
         let dpad_cx = shell_x + shell_w * 0.28;
-        let dpad_cy = kp_y + 90.0;
+        let dpad_cy = kp_y + 92.0;
         let d_size = 44.0;
         let up_btn = ButtonRect {
             x: dpad_cx - d_size * 0.5,
@@ -423,55 +647,69 @@ async fn main() {
         };
 
         if draw_button(&up_btn, "^", btn_bg, btn_border, btn_fg) {
-            game.queue_direction(Direction::Up);
+            if game.queue_direction(Direction::Up) {
+                sfx.play_turn();
+            }
         }
         if draw_button(&down_btn, "v", btn_bg, btn_border, btn_fg) {
-            game.queue_direction(Direction::Down);
+            if game.queue_direction(Direction::Down) {
+                sfx.play_turn();
+            }
         }
         if draw_button(&left_btn, "<", btn_bg, btn_border, btn_fg) {
-            game.queue_direction(Direction::Left);
+            if game.queue_direction(Direction::Left) {
+                sfx.play_turn();
+            }
         }
         if draw_button(&right_btn, ">", btn_bg, btn_border, btn_fg) {
-            game.queue_direction(Direction::Right);
+            if game.queue_direction(Direction::Right) {
+                sfx.play_turn();
+            }
         }
 
         // Action buttons on the right
-        let act_x = shell_x + shell_w * 0.56;
-        let act_w = shell_w * 0.36;
+        let act_x = shell_x + shell_w * 0.55;
+        let act_w = shell_w * 0.37;
         let half_w = (act_w - 6.0) * 0.5;
         let start_btn = ButtonRect {
             x: act_x,
-            y: kp_y + 8.0,
+            y: kp_y + 6.0,
             w: act_w,
             h: 34.0,
         };
         let pause_btn = ButtonRect {
             x: act_x,
-            y: kp_y + 48.0,
+            y: kp_y + 46.0,
             w: half_w,
             h: 32.0,
         };
         let spd_btn = ButtonRect {
             x: act_x + half_w + 6.0,
-            y: kp_y + 48.0,
+            y: kp_y + 46.0,
             w: half_w,
             h: 32.0,
         };
         let mode_btn = ButtonRect {
             x: act_x,
-            y: kp_y + 86.0,
-            w: act_w,
+            y: kp_y + 84.0,
+            w: half_w,
+            h: 32.0,
+        };
+        let sfx_btn = ButtonRect {
+            x: act_x + half_w + 6.0,
+            y: kp_y + 84.0,
+            w: half_w,
             h: 32.0,
         };
         let maze_btn = ButtonRect {
             x: act_x,
-            y: kp_y + 124.0,
+            y: kp_y + 122.0,
             w: act_w,
             h: 32.0,
         };
         let theme_btn = ButtonRect {
             x: act_x,
-            y: kp_y + 162.0,
+            y: kp_y + 160.0,
             w: act_w,
             h: 32.0,
         };
@@ -487,6 +725,8 @@ async fn main() {
             } else {
                 game.start();
                 accumulator = 0.0;
+                popups.clear();
+                particles.clear();
             }
         }
         if draw_button(&pause_btn, "PAUSE", btn_bg, btn_border, btn_fg) {
@@ -508,13 +748,22 @@ async fn main() {
         }
         if draw_button(
             &mode_btn,
-            &format!("MODE: {}", game.config.mode.label().to_uppercase()),
+            game.config.mode.label(),
             btn_bg,
             btn_border,
             btn_fg,
         ) {
             let next_mode = game.config.mode.toggle();
             game.set_mode(next_mode);
+        }
+        if draw_button(
+            &sfx_btn,
+            if sfx.muted { "SFX:OFF" } else { "SFX:ON" },
+            btn_bg,
+            btn_border,
+            btn_fg,
+        ) {
+            sfx.muted = !sfx.muted;
         }
         if draw_button(
             &maze_btn,
@@ -547,16 +796,19 @@ async fn main() {
                 let dy = my - sy0;
                 let threshold = 24.0;
                 if dx.abs() > threshold || dy.abs() > threshold {
-                    if dx.abs() > dy.abs() {
+                    let queued = if dx.abs() > dy.abs() {
                         if dx > 0.0 {
-                            game.queue_direction(Direction::Right);
+                            game.queue_direction(Direction::Right)
                         } else {
-                            game.queue_direction(Direction::Left);
+                            game.queue_direction(Direction::Left)
                         }
                     } else if dy > 0.0 {
-                        game.queue_direction(Direction::Down);
+                        game.queue_direction(Direction::Down)
                     } else {
-                        game.queue_direction(Direction::Up);
+                        game.queue_direction(Direction::Up)
+                    };
+                    if queued {
+                        sfx.play_turn();
                     }
                     swipe_start = Some((mx, my));
                 }
