@@ -1,5 +1,5 @@
 use serde_json::{json, Value};
-use snake_core::{Direction, GameConfig, GameMode, RetroTheme, SnakeGame, ThemeId};
+use snake_core::{Direction, GameConfig, GameMode, MazePreset, RetroTheme, SnakeGame, ThemeId};
 
 pub struct McpServer {
     pub game: SnakeGame,
@@ -153,11 +153,12 @@ impl McpServer {
         json!([
             {
                 "name": "new_game",
-                "description": "Start a new retro Snake game with optional mode, speed level, and grid dimensions.",
+                "description": "Start a new retro Snake game with optional mode, maze preset, speed level, and grid dimensions.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "mode": { "type": "string", "enum": ["classic", "wrap"], "description": "Wall behavior: classic walls or wrap-around edges." },
+                        "maze": { "type": "string", "enum": ["none", "box", "tunnel", "pillars"], "description": "Classic obstacle maze preset." },
                         "speed": { "type": "integer", "minimum": 1, "maximum": 5, "description": "Speed level from 1 (slowest) to 5 (fastest)." },
                         "width": { "type": "integer", "minimum": 8, "maximum": 40 },
                         "height": { "type": "integer", "minimum": 8, "maximum": 32 }
@@ -192,6 +193,11 @@ impl McpServer {
                 "inputSchema": { "type": "object", "properties": {} }
             },
             {
+                "name": "get_valid_moves",
+                "description": "List safe next directions that do not immediately hit a wall, obstacle, or snake body.",
+                "inputSchema": { "type": "object", "properties": {} }
+            },
+            {
                 "name": "toggle_pause",
                 "description": "Pause or resume the current Snake game.",
                 "inputSchema": { "type": "object", "properties": {} }
@@ -212,6 +218,14 @@ impl McpServer {
                     cfg.mode = match mode {
                         "wrap" => GameMode::WrapAround,
                         _ => GameMode::ClassicWalls,
+                    };
+                }
+                if let Some(maze) = args.get("maze").and_then(|v| v.as_str()) {
+                    cfg.maze = match maze {
+                        "box" => MazePreset::Box,
+                        "tunnel" => MazePreset::Tunnel,
+                        "pillars" => MazePreset::Pillars,
+                        _ => MazePreset::None,
                     };
                 }
                 if let Some(speed) = args.get("speed").and_then(|v| v.as_u64()) {
@@ -274,6 +288,10 @@ impl McpServer {
             "get_state" => {
                 let json_state = serde_json::to_string_pretty(&self.game).unwrap_or_default();
                 Self::ok_text(format!("{}\n\n{}", self.game.render_ascii(), json_state))
+            }
+            "get_valid_moves" => {
+                let moves = self.game.valid_directions();
+                Self::ok_text(serde_json::to_string_pretty(&moves).unwrap_or_default())
             }
             "toggle_pause" => {
                 self.game.toggle_pause();
@@ -355,5 +373,26 @@ mod tests {
         let sv: Value = serde_json::from_str(&step_resp).unwrap();
         assert_eq!(sv["result"]["isError"], false);
         assert_eq!(srv.game.ticks, 2);
+    }
+
+    #[test]
+    fn mcp_maze_and_valid_moves() {
+        let mut srv = McpServer::new();
+        let new_resp = srv
+            .handle_line(
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"new_game","arguments":{"maze":"box"}}}"#,
+            )
+            .unwrap();
+        let nv: Value = serde_json::from_str(&new_resp).unwrap();
+        assert_eq!(nv["result"]["isError"], false);
+        assert!(!srv.game.obstacles.is_empty());
+
+        let moves_resp = srv
+            .handle_line(
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_valid_moves","arguments":{}}}"#,
+            )
+            .unwrap();
+        let mv: Value = serde_json::from_str(&moves_resp).unwrap();
+        assert_eq!(mv["result"]["isError"], false);
     }
 }

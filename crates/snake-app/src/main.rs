@@ -68,6 +68,7 @@ async fn main() {
     let mut theme_id = ThemeId::NokiaLcd;
     let mut accumulator = 0.0f32;
     let mut flash_timer = 0.0f32;
+    let mut swipe_start: Option<(f32, f32)> = None;
 
     loop {
         let dt = get_frame_time().min(0.1);
@@ -84,6 +85,10 @@ async fn main() {
         if is_key_pressed(KeyCode::M) {
             let next_mode = game.config.mode.toggle();
             game.set_mode(next_mode);
+        }
+        if is_key_pressed(KeyCode::L) {
+            let next_maze = game.config.maze.next();
+            game.set_maze(next_maze);
         }
         if is_key_pressed(KeyCode::Key1) {
             game.set_speed_level(1);
@@ -249,6 +254,27 @@ async fn main() {
             draw_line(gx, py, gx + grid_w, py, 1.0, rgba(theme.grid_line, 110));
         }
 
+        // Draw Maze Obstacles
+        for obs in &game.obstacles {
+            let ox = gx + obs.x as f32 * cell_size;
+            let oy = gy + obs.y as f32 * cell_size;
+            draw_rectangle(
+                ox + 1.0,
+                oy + 1.0,
+                (cell_size - 2.0).max(3.0),
+                (cell_size - 2.0).max(3.0),
+                rgba(theme.text_primary, 210),
+            );
+            draw_rectangle_lines(
+                ox + 2.0,
+                oy + 2.0,
+                (cell_size - 4.0).max(2.0),
+                (cell_size - 4.0).max(2.0),
+                1.0,
+                rgb(theme.screen_bg),
+            );
+        }
+
         // Draw Food
         let pulse = ((get_time() * 6.0).sin() * 0.12 + 0.88) as f32;
         let fx = gx + game.food.x as f32 * cell_size;
@@ -385,29 +411,42 @@ async fn main() {
         // Action buttons on the right
         let act_x = shell_x + shell_w * 0.56;
         let act_w = shell_w * 0.36;
+        let half_w = (act_w - 6.0) * 0.5;
         let start_btn = ButtonRect {
             x: act_x,
-            y: kp_y + 12.0,
+            y: kp_y + 8.0,
             w: act_w,
-            h: 36.0,
+            h: 34.0,
         };
         let pause_btn = ButtonRect {
             x: act_x,
-            y: kp_y + 56.0,
-            w: act_w,
-            h: 34.0,
+            y: kp_y + 48.0,
+            w: half_w,
+            h: 32.0,
+        };
+        let spd_btn = ButtonRect {
+            x: act_x + half_w + 6.0,
+            y: kp_y + 48.0,
+            w: half_w,
+            h: 32.0,
         };
         let mode_btn = ButtonRect {
             x: act_x,
-            y: kp_y + 98.0,
+            y: kp_y + 86.0,
             w: act_w,
-            h: 34.0,
+            h: 32.0,
+        };
+        let maze_btn = ButtonRect {
+            x: act_x,
+            y: kp_y + 124.0,
+            w: act_w,
+            h: 32.0,
         };
         let theme_btn = ButtonRect {
             x: act_x,
-            y: kp_y + 140.0,
+            y: kp_y + 162.0,
             w: act_w,
-            h: 34.0,
+            h: 32.0,
         };
 
         let start_label = match game.status {
@@ -423,8 +462,22 @@ async fn main() {
                 accumulator = 0.0;
             }
         }
-        if draw_button(&pause_btn, "PAUSE (P)", btn_bg, btn_border, btn_fg) {
+        if draw_button(&pause_btn, "PAUSE", btn_bg, btn_border, btn_fg) {
             game.toggle_pause();
+        }
+        if draw_button(
+            &spd_btn,
+            &format!("SPD:{}", game.config.speed_level),
+            btn_bg,
+            btn_border,
+            btn_fg,
+        ) {
+            let next_spd = if game.config.speed_level >= 5 {
+                1
+            } else {
+                game.config.speed_level + 1
+            };
+            game.set_speed_level(next_spd);
         }
         if draw_button(
             &mode_btn,
@@ -436,8 +489,53 @@ async fn main() {
             let next_mode = game.config.mode.toggle();
             game.set_mode(next_mode);
         }
+        if draw_button(
+            &maze_btn,
+            &format!("MAZE: {}", game.config.maze.label().to_uppercase()),
+            btn_bg,
+            btn_border,
+            btn_fg,
+        ) {
+            let next_maze = game.config.maze.next();
+            game.set_maze(next_maze);
+        }
         if draw_button(&theme_btn, theme.id.name(), btn_bg, btn_border, btn_fg) {
             theme_id = theme_id.next();
+        }
+
+        // Swipe gesture on LCD screen (touch or mouse drag)
+        let lcd_rect = ButtonRect {
+            x: lcd_x,
+            y: lcd_y,
+            w: lcd_w,
+            h: lcd_h,
+        };
+        let (mx, my) = mouse_position();
+        if is_mouse_button_pressed(MouseButton::Left) && lcd_rect.contains(mx, my) {
+            swipe_start = Some((mx, my));
+        }
+        if let Some((sx0, sy0)) = swipe_start {
+            if is_mouse_button_down(MouseButton::Left) {
+                let dx = mx - sx0;
+                let dy = my - sy0;
+                let threshold = 24.0;
+                if dx.abs() > threshold || dy.abs() > threshold {
+                    if dx.abs() > dy.abs() {
+                        if dx > 0.0 {
+                            game.queue_direction(Direction::Right);
+                        } else {
+                            game.queue_direction(Direction::Left);
+                        }
+                    } else if dy > 0.0 {
+                        game.queue_direction(Direction::Down);
+                    } else {
+                        game.queue_direction(Direction::Up);
+                    }
+                    swipe_start = Some((mx, my));
+                }
+            } else {
+                swipe_start = None;
+            }
         }
 
         next_frame().await;
