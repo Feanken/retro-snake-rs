@@ -91,12 +91,94 @@ pub struct BonusFood {
     pub points: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MazePreset {
+    #[default]
+    None,
+    Box,
+    Tunnel,
+    Pillars,
+}
+
+impl MazePreset {
+    pub fn next(self) -> Self {
+        match self {
+            MazePreset::None => MazePreset::Box,
+            MazePreset::Box => MazePreset::Tunnel,
+            MazePreset::Tunnel => MazePreset::Pillars,
+            MazePreset::Pillars => MazePreset::None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MazePreset::None => "Open",
+            MazePreset::Box => "Box",
+            MazePreset::Tunnel => "Tunnel",
+            MazePreset::Pillars => "Pillars",
+        }
+    }
+
+    pub fn generate(self, width: i32, height: i32) -> Vec<Point> {
+        let mut pts = Vec::new();
+        let cx = width / 2;
+        let cy = height / 2;
+
+        match self {
+            MazePreset::None => {}
+            MazePreset::Box => {
+                for x in 0..width {
+                    if (x - cx).abs() > 2 {
+                        pts.push(Point::new(x, 0));
+                        pts.push(Point::new(x, height - 1));
+                    }
+                }
+                for y in 1..(height - 1) {
+                    if (y - cy).abs() > 1 {
+                        pts.push(Point::new(0, y));
+                        pts.push(Point::new(width - 1, y));
+                    }
+                }
+            }
+            MazePreset::Tunnel => {
+                let y_top = 3.min(cy - 2).max(1);
+                let y_bot = (height - 4).max(cy + 2).min(height - 2);
+                for x in 3..(width - 3) {
+                    pts.push(Point::new(x, y_top));
+                    pts.push(Point::new(x, y_bot));
+                }
+            }
+            MazePreset::Pillars => {
+                let x_left = (width / 4).max(2);
+                let x_right = (width - 1 - width / 4).min(width - 3);
+                let y_top = (height / 4).max(2);
+                let y_bot = (height - 1 - height / 4).min(height - 3);
+                for &(px, py) in &[
+                    (x_left, y_top),
+                    (x_right, y_top),
+                    (x_left, y_bot),
+                    (x_right, y_bot),
+                ] {
+                    pts.push(Point::new(px, py));
+                    if px + 1 < width - 1 {
+                        pts.push(Point::new(px + 1, py));
+                    }
+                }
+            }
+        }
+        pts
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameConfig {
     pub width: i32,
     pub height: i32,
     pub mode: GameMode,
     pub speed_level: u8,
+    #[serde(default)]
+    pub maze: MazePreset,
 }
 
 impl Default for GameConfig {
@@ -106,6 +188,7 @@ impl Default for GameConfig {
             height: 16,
             mode: GameMode::ClassicWalls,
             speed_level: 3,
+            maze: MazePreset::None,
         }
     }
 }
@@ -119,6 +202,8 @@ pub struct SnakeGame {
     input_queue: VecDeque<Direction>,
     pub food: Point,
     pub bonus_food: Option<BonusFood>,
+    #[serde(default)]
+    pub obstacles: Vec<Point>,
     pub score: u32,
     pub high_score: u32,
     pub ticks: u64,
@@ -144,6 +229,7 @@ impl SnakeGame {
             input_queue: VecDeque::with_capacity(2),
             food: Point::new(0, 0),
             bonus_food: None,
+            obstacles: Vec::new(),
             score: 0,
             high_score: 0,
             ticks: 0,
@@ -167,6 +253,10 @@ impl SnakeGame {
         self.snake.push_back(Point::new(cx - 2, cy));
         self.direction = Direction::Right;
         self.input_queue.clear();
+        self.obstacles = self
+            .config
+            .maze
+            .generate(self.config.width, self.config.height);
         self.bonus_food = None;
         self.score = 0;
         self.ticks = 0;
@@ -193,6 +283,54 @@ impl SnakeGame {
 
     pub fn set_speed_level(&mut self, level: u8) {
         self.config.speed_level = level.clamp(1, 5);
+    }
+
+    pub fn set_maze(&mut self, maze: MazePreset) {
+        self.config.maze = maze;
+        if self.status != GameStatus::Playing {
+            self.reset_board();
+        }
+    }
+
+    pub fn valid_directions(&self) -> Vec<Direction> {
+        let Some(head) = self.snake.front().copied() else {
+            return Vec::new();
+        };
+        let planned = self.input_queue.back().copied().unwrap_or(self.direction);
+        let candidates = [
+            Direction::Up,
+            Direction::Down,
+            Direction::Left,
+            Direction::Right,
+        ];
+        candidates
+            .into_iter()
+            .filter(|&dir| {
+                if dir == planned.opposite() {
+                    return false;
+                }
+                let (dx, dy) = dir.delta();
+                let mut nx = head.x + dx;
+                let mut ny = head.y + dy;
+                match self.config.mode {
+                    GameMode::ClassicWalls => {
+                        if nx < 0 || nx >= self.config.width || ny < 0 || ny >= self.config.height {
+                            return false;
+                        }
+                    }
+                    GameMode::WrapAround => {
+                        nx = nx.rem_euclid(self.config.width);
+                        ny = ny.rem_euclid(self.config.height);
+                    }
+                }
+                let p = Point::new(nx, ny);
+                if self.obstacles.contains(&p) {
+                    return false;
+                }
+                let check_len = self.snake.len().saturating_sub(1);
+                !self.snake.iter().take(check_len).any(|&s| s == p)
+            })
+            .collect()
     }
 
     pub fn queue_direction(&mut self, dir: Direction) -> bool {
@@ -254,6 +392,10 @@ impl SnakeGame {
         }
 
         let next_head = Point::new(nx, ny);
+        if self.obstacles.contains(&next_head) {
+            self.status = GameStatus::GameOver;
+            return TickEvent::GameOver;
+        }
         let will_eat_food = next_head == self.food;
         let will_eat_bonus = self.bonus_food.map(|b| b.pos == next_head).unwrap_or(false);
 
@@ -321,7 +463,8 @@ impl SnakeGame {
 
     fn random_free_cell(&mut self) -> Option<Point> {
         let total = (self.config.width * self.config.height) as usize;
-        let occupied = self.snake.len() + usize::from(self.bonus_food.is_some());
+        let occupied =
+            self.snake.len() + self.obstacles.len() + usize::from(self.bonus_food.is_some());
         if occupied >= total {
             return None;
         }
@@ -331,9 +474,10 @@ impl SnakeGame {
             for x in 0..self.config.width {
                 let p = Point::new(x, y);
                 let is_snake = self.snake.iter().any(|&s| s == p);
+                let is_obstacle = self.obstacles.contains(&p);
                 let is_food = p == self.food;
                 let is_bonus = self.bonus_food.map(|b| b.pos == p).unwrap_or(false);
-                if !is_snake && !is_food && !is_bonus {
+                if !is_snake && !is_obstacle && !is_food && !is_bonus {
                     free_cells.push(p);
                 }
             }
@@ -366,10 +510,11 @@ impl SnakeGame {
     pub fn render_ascii(&self) -> String {
         let mut out = String::new();
         out.push_str(&format!(
-            "SCORE: {:04}  HI: {:04}  MODE: {}  SPD: {}  STATUS: {:?}\n",
+            "SCORE: {:04}  HI: {:04}  MODE: {}  MAZE: {}  SPD: {}  STATUS: {:?}\n",
             self.score,
             self.high_score,
             self.config.mode.label(),
+            self.config.maze.label(),
             self.config.speed_level,
             self.status
         ));
@@ -387,6 +532,8 @@ impl SnakeGame {
                     '@'
                 } else if self.snake.iter().skip(1).any(|&s| s == p) {
                     'o'
+                } else if self.obstacles.contains(&p) {
+                    '#'
                 } else if self.food == p {
                     '*'
                 } else if self.bonus_food.map(|b| b.pos == p).unwrap_or(false) {
@@ -447,6 +594,7 @@ mod tests {
             height: 10,
             mode: GameMode::ClassicWalls,
             speed_level: 3,
+            maze: MazePreset::None,
         };
         let mut game = SnakeGame::with_seed(cfg, 7);
         game.start();
@@ -465,6 +613,7 @@ mod tests {
             height: 10,
             mode: GameMode::WrapAround,
             speed_level: 3,
+            maze: MazePreset::None,
         };
         let mut game = SnakeGame::with_seed(cfg, 7);
         game.start();
@@ -486,5 +635,26 @@ mod tests {
         assert_eq!(game.snake.len(), prev_len + 1);
         assert_eq!(game.score, 30);
         assert_eq!(game.high_score, 30);
+    }
+
+    #[test]
+    fn maze_obstacles_trigger_game_over_and_valid_directions_filters_them() {
+        let cfg = GameConfig {
+            maze: MazePreset::Tunnel,
+            ..GameConfig::default()
+        };
+        let mut game = SnakeGame::with_seed(cfg, 99);
+        assert!(!game.obstacles.is_empty());
+        assert!(!game.obstacles.contains(&game.food));
+
+        game.start();
+        let head = *game.snake.front().unwrap();
+        game.obstacles.push(Point::new(head.x + 1, head.y));
+        let valid = game.valid_directions();
+        assert!(!valid.contains(&Direction::Right));
+        assert!(valid.contains(&Direction::Up));
+
+        assert_eq!(game.tick(), TickEvent::GameOver);
+        assert_eq!(game.status, GameStatus::GameOver);
     }
 }
