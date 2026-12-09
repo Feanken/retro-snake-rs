@@ -193,6 +193,30 @@ impl Default for GameConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Achievement {
+    FirstBite,
+    ComboMaster,
+    BonusHunter,
+    CenturyClub,
+    SpeedDemon,
+    LongBoi,
+}
+
+impl Achievement {
+    pub fn title(self) -> &'static str {
+        match self {
+            Achievement::FirstBite => "FIRST BITE!",
+            Achievement::ComboMaster => "4X COMBO MASTER!",
+            Achievement::BonusHunter => "BONUS HUNTER!",
+            Achievement::CenturyClub => "100+ SCORE CLUB!",
+            Achievement::SpeedDemon => "SPEED 5 DEMON!",
+            Achievement::LongBoi => "LENGTH 15+!",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SnakeGame {
     pub config: GameConfig,
@@ -208,6 +232,16 @@ pub struct SnakeGame {
     pub high_score: u32,
     pub ticks: u64,
     pub foods_eaten: u32,
+    #[serde(default)]
+    pub combo: u32,
+    #[serde(default)]
+    pub combo_ticks_remaining: u32,
+    #[serde(default)]
+    pub last_points_earned: u32,
+    #[serde(default)]
+    pub unlocked_achievements: Vec<Achievement>,
+    #[serde(skip)]
+    pub recent_unlock: Option<Achievement>,
     rng_state: u64,
 }
 
@@ -234,6 +268,11 @@ impl SnakeGame {
             high_score: 0,
             ticks: 0,
             foods_eaten: 0,
+            combo: 0,
+            combo_ticks_remaining: 0,
+            last_points_earned: 0,
+            unlocked_achievements: Vec::new(),
+            recent_unlock: None,
             rng_state: if seed == 0 {
                 0x9E37_79B9_7F4A_7C15
             } else {
@@ -261,6 +300,10 @@ impl SnakeGame {
         self.score = 0;
         self.ticks = 0;
         self.foods_eaten = 0;
+        self.combo = 0;
+        self.combo_ticks_remaining = 0;
+        self.last_points_earned = 0;
+        self.recent_unlock = None;
         self.spawn_food();
     }
 
@@ -418,14 +461,26 @@ impl SnakeGame {
 
         self.snake.push_front(next_head);
         self.ticks += 1;
+        self.recent_unlock = None;
+        self.last_points_earned = 0;
+
+        if self.combo_ticks_remaining > 0 {
+            self.combo_ticks_remaining -= 1;
+            if self.combo_ticks_remaining == 0 {
+                self.combo = 0;
+            }
+        }
 
         if let Some(mut bonus) = self.bonus_food {
             if will_eat_bonus {
                 self.score += bonus.points;
+                self.last_points_earned = bonus.points;
                 if self.score > self.high_score {
                     self.high_score = self.score;
                 }
                 self.bonus_food = None;
+                self.unlock_achievement(Achievement::BonusHunter);
+                self.check_score_and_length_achievements();
                 return TickEvent::AteBonusFood;
             } else if bonus.ticks_remaining <= 1 {
                 self.bonus_food = None;
@@ -437,7 +492,15 @@ impl SnakeGame {
 
         if will_eat_food {
             self.foods_eaten += 1;
-            self.score += 10 * self.config.speed_level as u32;
+            self.combo = if self.combo_ticks_remaining > 0 {
+                (self.combo + 1).min(4)
+            } else {
+                1
+            };
+            self.combo_ticks_remaining = 24;
+            let pts = 10 * self.config.speed_level as u32 * self.combo;
+            self.score += pts;
+            self.last_points_earned = pts;
             if self.score > self.high_score {
                 self.high_score = self.score;
             }
@@ -445,10 +508,34 @@ impl SnakeGame {
             if self.foods_eaten % 5 == 0 && self.bonus_food.is_none() {
                 self.spawn_bonus_food();
             }
+            self.unlock_achievement(Achievement::FirstBite);
+            if self.combo >= 4 {
+                self.unlock_achievement(Achievement::ComboMaster);
+            }
+            if self.config.speed_level == 5 {
+                self.unlock_achievement(Achievement::SpeedDemon);
+            }
+            self.check_score_and_length_achievements();
             TickEvent::AteFood
         } else {
             self.snake.pop_back();
             TickEvent::Moved
+        }
+    }
+
+    fn unlock_achievement(&mut self, ach: Achievement) {
+        if !self.unlocked_achievements.contains(&ach) {
+            self.unlocked_achievements.push(ach);
+            self.recent_unlock = Some(ach);
+        }
+    }
+
+    fn check_score_and_length_achievements(&mut self) {
+        if self.score >= 100 {
+            self.unlock_achievement(Achievement::CenturyClub);
+        }
+        if self.snake.len() >= 15 {
+            self.unlock_achievement(Achievement::LongBoi);
         }
     }
 
@@ -656,5 +743,67 @@ mod tests {
 
         assert_eq!(game.tick(), TickEvent::GameOver);
         assert_eq!(game.status, GameStatus::GameOver);
+    }
+
+    #[test]
+    fn combo_multiplier_and_achievements_unlock() {
+        let mut game = SnakeGame::with_seed(GameConfig::default(), 55);
+        game.start();
+        for expected_combo in 1..=4u32 {
+            let head = *game.snake.front().unwrap();
+            game.food = Point::new(head.x + 1, head.y);
+            assert_eq!(game.tick(), TickEvent::AteFood);
+            assert_eq!(game.combo, expected_combo);
+            assert_eq!(game.last_points_earned, 30 * expected_combo);
+        }
+        assert!(game.unlocked_achievements.contains(&Achievement::FirstBite));
+        assert!(game
+            .unlocked_achievements
+            .contains(&Achievement::ComboMaster));
+        assert!(game
+            .unlocked_achievements
+            .contains(&Achievement::CenturyClub));
+    }
+
+    #[test]
+    fn all_maze_presets_keep_spawn_clear() {
+        for maze in [
+            MazePreset::None,
+            MazePreset::Box,
+            MazePreset::Tunnel,
+            MazePreset::Pillars,
+        ] {
+            let cfg = GameConfig {
+                maze,
+                ..GameConfig::default()
+            };
+            let game = SnakeGame::with_seed(cfg, 11);
+            for seg in &game.snake {
+                assert!(!game.obstacles.contains(seg));
+            }
+            assert!(!game.obstacles.contains(&game.food));
+        }
+    }
+
+    #[test]
+    fn combo_expires_after_24_ticks() {
+        let cfg = GameConfig {
+            mode: GameMode::WrapAround,
+            ..GameConfig::default()
+        };
+        let mut game = SnakeGame::with_seed(cfg, 77);
+        game.start();
+        let head = *game.snake.front().unwrap();
+        game.food = Point::new(head.x + 1, head.y);
+        assert_eq!(game.tick(), TickEvent::AteFood);
+        assert_eq!(game.combo, 1);
+
+        // Move food out of the way and tick 24 times.
+        game.food = Point::new(0, 0);
+        for _ in 0..24 {
+            game.tick();
+        }
+        assert_eq!(game.combo, 0);
+        assert_eq!(game.combo_ticks_remaining, 0);
     }
 }
