@@ -206,6 +206,11 @@ impl McpServer {
                 "name": "list_themes",
                 "description": "List available modernized 2000s retro color themes.",
                 "inputSchema": { "type": "object", "properties": {} }
+            },
+            {
+                "name": "get_stats",
+                "description": "Get compact gameplay statistics (score, high_score, length, foods_eaten, ticks, speed, mode, status).",
+                "inputSchema": { "type": "object", "properties": {} }
             }
         ])
     }
@@ -304,6 +309,19 @@ impl McpServer {
                     .map(RetroTheme::from_id)
                     .collect();
                 Self::ok_text(serde_json::to_string_pretty(&themes).unwrap_or_default())
+            }
+            "get_stats" => {
+                let stats = json!({
+                    "score": self.game.score,
+                    "high_score": self.game.high_score,
+                    "length": self.game.snake.len(),
+                    "foods_eaten": self.game.foods_eaten,
+                    "ticks": self.game.ticks,
+                    "speed_level": self.game.config.speed_level,
+                    "mode": self.game.config.mode,
+                    "status": self.game.status,
+                });
+                Self::ok_text(serde_json::to_string_pretty(&stats).unwrap_or_default())
             }
             _ => Self::err_text(format!("Unknown tool: {name}")),
         }
