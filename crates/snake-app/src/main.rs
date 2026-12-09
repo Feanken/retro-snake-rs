@@ -101,11 +101,40 @@ fn spawn_eat_burst(particles: &mut Vec<PixelParticle>, gx: f32, gy: f32) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn high_score_path() -> std::path::PathBuf {
+    std::env::temp_dir().join("retro_snake_2000s_hi.txt")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_high_score() -> u32 {
+    std::fs::read_to_string(high_score_path())
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(0)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn load_high_score() -> u32 {
+    0
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_high_score(score: u32) {
+    let _ = std::fs::write(high_score_path(), score.to_string());
+}
+
+#[cfg(target_arch = "wasm32")]
+fn save_high_score(_score: u32) {}
+
 #[macroquad::main(window_conf)]
 async fn main() {
     let mut game = SnakeGame::new(GameConfig::default());
+    game.high_score = load_high_score();
     let mut theme_id = ThemeId::NokiaLcd;
     let mut sfx = RetroSound::init().await;
+    let mut scanlines = true;
+    let mut prev_high_score = game.high_score;
 
     let mut accumulator = 0.0f32;
     let mut flash_timer = 0.0f32;
@@ -147,6 +176,9 @@ async fn main() {
         // Keyboard input
         if is_key_pressed(KeyCode::T) {
             theme_id = theme_id.next();
+        }
+        if is_key_pressed(KeyCode::C) {
+            scanlines = !scanlines;
         }
         if is_key_pressed(KeyCode::V) {
             sfx.muted = !sfx.muted;
@@ -565,23 +597,35 @@ async fn main() {
 
         // Overlays (Menu / Paused / Game Over)
         if game.status != GameStatus::Playing {
+            if game.high_score > prev_high_score {
+                prev_high_score = game.high_score;
+                save_high_score(game.high_score);
+            }
             draw_rectangle(gx, gy, grid_w, grid_h, rgba(theme.screen_bg, 215));
+            let go_sub1;
+            let go_sub2;
             let (title, sub1, sub2) = match game.status {
                 GameStatus::Menu => (
                     "SNAKE 2000s",
                     "Press SPACE / ENTER or START",
-                    "[M] Mode [L] Maze [1-5] Spd [V] SFX",
+                    "[M] Mode [L] Maze [1-5] Spd [C] Scan",
                 ),
                 GameStatus::Paused => (
                     "PAUSED",
                     "Press P / SPACE to Resume",
                     "[M] Mode [L] Maze [T] Theme [V] SFX",
                 ),
-                GameStatus::GameOver => (
-                    "GAME OVER",
-                    "Press SPACE / ENTER or START",
-                    "Swipe LCD or use D-Pad to play!",
-                ),
+                GameStatus::GameOver => {
+                    go_sub1 = format!(
+                        "SCR:{}  BEST:{}  LEN:{}  ACH:{}/6",
+                        game.score,
+                        game.high_score,
+                        game.snake.len(),
+                        game.unlocked_achievements.len()
+                    );
+                    go_sub2 = "Press SPACE / START to Play Again".to_owned();
+                    ("GAME OVER", go_sub1.as_str(), go_sub2.as_str())
+                }
                 GameStatus::Playing => ("", "", ""),
             };
 
@@ -593,12 +637,12 @@ async fn main() {
                 28.0,
                 rgb(theme.text_primary),
             );
-            let s1_dim = measure_text(sub1, None, 16, 1.0);
+            let s1_dim = measure_text(sub1, None, 15, 1.0);
             draw_text(
                 sub1,
                 gx + (grid_w - s1_dim.width) * 0.5,
                 gy + grid_h * 0.52,
-                16.0,
+                15.0,
                 rgb(theme.text_primary),
             );
             let s2_dim = measure_text(sub2, None, 13, 1.0);
@@ -609,6 +653,15 @@ async fn main() {
                 13.0,
                 rgb(theme.text_muted),
             );
+        }
+
+        // Subtle 2000s LCD scanlines overlay
+        if scanlines {
+            let mut sy = lcd_y;
+            while sy < lcd_y + lcd_h {
+                draw_line(lcd_x, sy, lcd_x + lcd_w, sy, 1.0, rgba(theme.bezel_bg, 18));
+                sy += 3.0;
+            }
         }
 
         // Handheld Keypad (D-Pad + Action Buttons)
