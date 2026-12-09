@@ -416,6 +416,16 @@ async fn main() {
             16.5,
             rgb(theme.text_primary),
         );
+        if game.combo > 0 && game.combo_ticks_remaining > 0 {
+            let combo_ratio = (game.combo_ticks_remaining as f32 / 24.0).clamp(0.0, 1.0);
+            draw_rectangle(
+                lcd_x + 6.0,
+                lcd_y + hud_h - 3.0,
+                (lcd_w - 12.0) * combo_ratio,
+                2.5,
+                rgb(theme.food),
+            );
+        }
 
         // Playfield grid inside LCD
         let board_area_x = lcd_x + 8.0;
@@ -525,7 +535,12 @@ async fn main() {
             );
 
             if idx == 0 && cell_size >= 8.0 {
-                let eye_r = (cell_size * 0.11).max(1.5);
+                let blinking = (get_time() * 0.9).sin() > 0.95;
+                let eye_r = if blinking {
+                    0.8
+                } else {
+                    (cell_size * 0.11).max(1.5)
+                };
                 let (e1, e2) = match game.direction {
                     Direction::Up => (
                         (sx + cell_size * 0.30, sy + cell_size * 0.28),
@@ -547,9 +562,20 @@ async fn main() {
                 draw_circle(e1.0, e1.1, eye_r, rgb(theme.screen_bg));
                 draw_circle(e2.0, e2.1, eye_r, rgb(theme.screen_bg));
 
-                // Animated flicking tongue
-                if game.status == GameStatus::Playing && ((get_time() * 4.0).sin() > 0.35) {
-                    let (dx, dy) = game.direction.delta();
+                let (dx, dy) = game.direction.delta();
+                let ahead_x = seg.x + dx;
+                let ahead_y = seg.y + dy;
+                let food_ahead = (ahead_x == game.food.x && ahead_y == game.food.y)
+                    || game
+                        .bonus_food
+                        .map(|b| b.pos.x == ahead_x && b.pos.y == ahead_y)
+                        .unwrap_or(false);
+
+                if food_ahead && game.status == GameStatus::Playing {
+                    let mx = sx + cell_size * 0.5 + dx as f32 * cell_size * 0.36;
+                    let my = sy + cell_size * 0.5 + dy as f32 * cell_size * 0.36;
+                    draw_circle(mx, my, (cell_size * 0.16).max(2.0), rgb(theme.screen_bg));
+                } else if game.status == GameStatus::Playing && ((get_time() * 4.0).sin() > 0.35) {
                     let tx0 = sx + cell_size * 0.5 + dx as f32 * cell_size * 0.45;
                     let ty0 = sy + cell_size * 0.5 + dy as f32 * cell_size * 0.45;
                     let tx1 = tx0 + dx as f32 * cell_size * 0.25;
