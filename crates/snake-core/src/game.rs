@@ -1040,4 +1040,117 @@ mod tests {
         assert_eq!(game.combo, 0);
         assert_eq!(game.combo_ticks_remaining, 0);
     }
+
+    #[test]
+    fn double_score_power_up_doubles_food_points() {
+        let mut game = SnakeGame::with_seed(GameConfig::default(), 101);
+        game.start();
+        let head = *game.snake.front().unwrap();
+        game.power_up = Some(PowerUpItem {
+            pos: Point::new(head.x + 1, head.y),
+            kind: PowerUpKind::DoubleScore,
+            ticks_remaining: 20,
+        });
+        assert_eq!(game.tick(), TickEvent::AtePowerUp(PowerUpKind::DoubleScore));
+        assert!(game.is_double_score_active());
+        assert_eq!(game.power_ups_collected, 1);
+        assert!(game
+            .unlocked_achievements
+            .contains(&Achievement::PowerCollector));
+
+        let head2 = *game.snake.front().unwrap();
+        game.food = Point::new(head2.x + 1, head2.y);
+        assert_eq!(game.tick(), TickEvent::AteFood);
+        // Base 10 * speed 3 * combo 1 * 2x multiplier = 60
+        assert_eq!(game.last_points_earned, 60);
+        assert_eq!(game.score, 60);
+    }
+
+    #[test]
+    fn slow_mo_power_up_increases_tick_interval_and_expires() {
+        let cfg = GameConfig {
+            mode: GameMode::WrapAround,
+            ..GameConfig::default()
+        };
+        let mut game = SnakeGame::with_seed(cfg, 202);
+        game.start();
+        let normal_interval = game.tick_interval_secs();
+
+        let head = *game.snake.front().unwrap();
+        game.power_up = Some(PowerUpItem {
+            pos: Point::new(head.x + 1, head.y),
+            kind: PowerUpKind::SlowMo,
+            ticks_remaining: 20,
+        });
+        assert_eq!(game.tick(), TickEvent::AtePowerUp(PowerUpKind::SlowMo));
+        assert!(game.is_slow_mo_active());
+        assert!(game.tick_interval_secs() > normal_interval);
+
+        game.food = Point::new(0, 0);
+        for _ in 0..PowerUpKind::SlowMo.duration_ticks() {
+            game.tick();
+        }
+        assert!(!game.is_slow_mo_active());
+    }
+
+    #[test]
+    fn shield_power_up_deflects_wall_collision_and_unlocks_achievement() {
+        let cfg = GameConfig {
+            width: 10,
+            height: 10,
+            mode: GameMode::ClassicWalls,
+            speed_level: 3,
+            maze: MazePreset::None,
+        };
+        let mut game = SnakeGame::with_seed(cfg, 303);
+        game.start();
+        let head = *game.snake.front().unwrap();
+        game.power_up = Some(PowerUpItem {
+            pos: Point::new(head.x + 1, head.y),
+            kind: PowerUpKind::Shield,
+            ticks_remaining: 20,
+        });
+        assert_eq!(game.tick(), TickEvent::AtePowerUp(PowerUpKind::Shield));
+        assert_eq!(game.shield_charges, 1);
+
+        // Drive right into the east wall; shield should deflect safely instead of GameOver.
+        let mut saved = false;
+        for _ in 0..10 {
+            match game.tick() {
+                TickEvent::ShieldSaved => {
+                    saved = true;
+                    break;
+                }
+                TickEvent::GameOver => panic!("expected shield save before game over"),
+                _ => {}
+            }
+        }
+        assert!(saved);
+        assert_eq!(game.shield_charges, 0);
+        assert_eq!(game.status, GameStatus::Playing);
+        assert!(game
+            .unlocked_achievements
+            .contains(&Achievement::ShieldSurvivor));
+    }
+
+    #[test]
+    fn power_up_spawns_on_seventh_food_and_renders_in_ascii() {
+        let cfg = GameConfig {
+            mode: GameMode::WrapAround,
+            ..GameConfig::default()
+        };
+        let mut game = SnakeGame::with_seed(cfg, 404);
+        game.start();
+        for _ in 0..7 {
+            let head = *game.snake.front().unwrap();
+            let nx = (head.x + 1).rem_euclid(cfg.width);
+            game.food = Point::new(nx, head.y);
+            assert_eq!(game.tick(), TickEvent::AteFood);
+        }
+        let item = game
+            .power_up
+            .expect("expected power-up after 7th food eaten");
+        let ascii = game.render_ascii();
+        assert!(ascii.contains(item.kind.ascii_char()));
+    }
 }
