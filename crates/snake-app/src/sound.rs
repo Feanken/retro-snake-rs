@@ -3,6 +3,8 @@ use macroquad::audio::{load_sound_from_bytes, play_sound_once, Sound};
 pub struct RetroSound {
     pub eat: Option<Sound>,
     pub bonus: Option<Sound>,
+    pub power_up: Option<Sound>,
+    pub shield_save: Option<Sound>,
     pub turn: Option<Sound>,
     pub game_over: Option<Sound>,
     pub muted: bool,
@@ -19,6 +21,18 @@ impl RetroSound {
         ))
         .await
         .ok();
+        let power_up = load_sound_from_bytes(&synth_wav(
+            &[(440.0, 40), (554.37, 40), (659.25, 45), (880.0, 85)],
+            0.23,
+        ))
+        .await
+        .ok();
+        let shield_save = load_sound_from_bytes(&synth_wav(
+            &[(783.99, 55), (523.25, 55), (987.77, 80)],
+            0.25,
+        ))
+        .await
+        .ok();
         let turn = load_sound_from_bytes(&synth_wav(&[(320.0, 14)], 0.08))
             .await
             .ok();
@@ -32,6 +46,8 @@ impl RetroSound {
         Self {
             eat,
             bonus,
+            power_up,
+            shield_save,
             turn,
             game_over,
             muted: false,
@@ -49,6 +65,22 @@ impl RetroSound {
     pub fn play_bonus(&self) {
         if !self.muted {
             if let Some(s) = &self.bonus {
+                play_sound_once(s);
+            }
+        }
+    }
+
+    pub fn play_power_up(&self) {
+        if !self.muted {
+            if let Some(s) = &self.power_up {
+                play_sound_once(s);
+            }
+        }
+    }
+
+    pub fn play_shield_save(&self) {
+        if !self.muted {
+            if let Some(s) = &self.shield_save {
                 play_sound_once(s);
             }
         }

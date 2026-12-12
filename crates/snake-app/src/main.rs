@@ -1,7 +1,10 @@
 mod sound;
 
 use macroquad::prelude::*;
-use snake_core::{Direction, GameConfig, GameStatus, RetroTheme, SnakeGame, ThemeId, TickEvent};
+use snake_core::{
+    Achievement, Direction, GameConfig, GameStatus, PowerUpKind, RetroTheme, SnakeGame, ThemeId,
+    TickEvent,
+};
 use sound::RetroSound;
 
 fn rgb(c: [u8; 3]) -> Color {
@@ -278,6 +281,40 @@ async fn main() {
                             });
                         }
                     }
+                    TickEvent::AtePowerUp(kind) => {
+                        flash_timer = 0.22;
+                        sfx.play_power_up();
+                        if let Some(head) = game.snake.front() {
+                            spawn_eat_burst(&mut particles, head.x as f32, head.y as f32);
+                            let label = match kind {
+                                PowerUpKind::Shield => "SHIELD +1",
+                                PowerUpKind::SlowMo => "SLOW-MO!",
+                                PowerUpKind::DoubleScore => "2X SCORE!",
+                            };
+                            popups.push(FloatingPopup {
+                                grid_x: head.x as f32,
+                                grid_y: head.y as f32,
+                                text: label.to_owned(),
+                                ttl: 1.0,
+                                max_ttl: 1.0,
+                            });
+                        }
+                    }
+                    TickEvent::ShieldSaved => {
+                        shake_timer = 0.16;
+                        flash_timer = 0.18;
+                        sfx.play_shield_save();
+                        if let Some(head) = game.snake.front() {
+                            spawn_eat_burst(&mut particles, head.x as f32, head.y as f32);
+                            popups.push(FloatingPopup {
+                                grid_x: head.x as f32,
+                                grid_y: head.y as f32,
+                                text: "SHIELD SAVE!".to_owned(),
+                                ttl: 0.95,
+                                max_ttl: 0.95,
+                            });
+                        }
+                    }
                     TickEvent::GameOver => {
                         shake_timer = 0.28;
                         sfx.play_game_over();
@@ -401,13 +438,21 @@ async fn main() {
         } else {
             String::new()
         };
+        let buff_tag = if let Some(active) = game.active_power_up {
+            format!(" {}", active.kind.label())
+        } else if game.shield_charges > 0 {
+            format!(" SHD:{}", game.shield_charges)
+        } else {
+            String::new()
+        };
         let hud_text = format!(
-            "SCR:{:04}{}  HI:{:04}  {}  S{}",
+            "SCR:{:04}{} HI:{:04} {} S{}{}",
             game.score,
             combo_tag,
             game.high_score,
             game.config.mode.label().to_uppercase(),
-            game.config.speed_level
+            game.config.speed_level,
+            buff_tag
         );
         draw_text(
             &hud_text,
@@ -509,6 +554,52 @@ async fn main() {
             draw_rectangle(gx, gy - 6.0, grid_w * ratio, 3.0, rgb(theme.bonus_food));
         }
 
+        // Draw Power-Up Pickup on Grid
+        if let Some(item) = game.power_up {
+            let px = gx + item.pos.x as f32 * cell_size;
+            let py = gy + item.pos.y as f32 * cell_size;
+            let blink = ((get_time() * 8.0).sin() * 0.5 + 0.5) as f32;
+            let pad_p = 1.5 + blink * 1.2;
+            draw_rectangle(
+                px + pad_p,
+                py + pad_p,
+                (cell_size - pad_p * 2.0).max(4.0),
+                (cell_size - pad_p * 2.0).max(4.0),
+                rgb(theme.accent),
+            );
+            draw_rectangle_lines(
+                px + 1.0,
+                py + 1.0,
+                (cell_size - 2.0).max(4.0),
+                (cell_size - 2.0).max(4.0),
+                1.5,
+                rgb(theme.text_primary),
+            );
+            let tag = item.kind.short_tag();
+            let font_sz = (cell_size * 0.65).clamp(9.0, 15.0);
+            let td = measure_text(tag, None, font_sz as u16, 1.0);
+            draw_text(
+                tag,
+                px + (cell_size - td.width) * 0.5,
+                py + (cell_size + td.height) * 0.5 - 1.0,
+                font_sz,
+                rgb(theme.screen_bg),
+            );
+        }
+
+        // Draw Active Power-Up timer bar beneath grid
+        if let Some(active) = game.active_power_up {
+            let ratio =
+                (active.ticks_remaining as f32 / active.max_ticks.max(1) as f32).clamp(0.0, 1.0);
+            draw_rectangle(
+                gx,
+                gy + grid_h + 3.0,
+                grid_w * ratio,
+                3.0,
+                rgb(theme.accent),
+            );
+        }
+
         // Draw Snake (with directional eyes, animated tongue, and tapered tail)
         let snake_len = game.snake.len();
         for (idx, seg) in game.snake.iter().enumerate() {
@@ -533,6 +624,18 @@ async fn main() {
                 (cell_size - inset * 2.0).max(3.0),
                 col,
             );
+
+            if idx == 0 && game.shield_charges > 0 {
+                let aura_alpha = (160.0 + (get_time() * 7.0).sin() as f32 * 70.0) as u8;
+                draw_rectangle_lines(
+                    sx - 1.5,
+                    sy - 1.5,
+                    cell_size + 3.0,
+                    cell_size + 3.0,
+                    2.0,
+                    rgba(theme.accent, aura_alpha),
+                );
+            }
 
             if idx == 0 && cell_size >= 8.0 {
                 let blinking = (get_time() * 0.9).sin() > 0.95;
@@ -643,11 +746,12 @@ async fn main() {
                 ),
                 GameStatus::GameOver => {
                     go_sub1 = format!(
-                        "SCR:{}  BEST:{}  LEN:{}  ACH:{}/6",
+                        "SCR:{}  BEST:{}  LEN:{}  ACH:{}/{}",
                         game.score,
                         game.high_score,
                         game.snake.len(),
-                        game.unlocked_achievements.len()
+                        game.unlocked_achievements.len(),
+                        Achievement::ALL.len()
                     );
                     go_sub2 = "Press SPACE / START to Play Again".to_owned();
                     ("GAME OVER", go_sub1.as_str(), go_sub2.as_str())
