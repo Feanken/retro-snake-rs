@@ -7,7 +7,7 @@ Target: **4–9 meaningful, tested commits per day** (`Asia/Jakarta` / WIB) on a
 
 ## Week 1 — Core Gameplay & Handheld Polish (2026-12-12 → 2026-12-18)
 
-- [ ] **Day 1 (2026-12-12)** — Power-Up System (`Shield`, `SlowMo`, `DoubleScore`), shield auto-deflection, power-up chiptune SFX, MCP stats/autopilot integration, and 2 new retro handheld themes (`GameBoy Pocket`, `Virtual Red`).
+- [x] **Day 1 (2026-12-12)** — Power-Up System (`Shield`, `SlowMo`, `DoubleScore`), shield auto-deflection, power-up chiptune SFX, MCP stats/autopilot integration, and 2 new retro handheld themes (`GameBoy Pocket`, `Virtual Red`). (`feat/powerups-and-roadmap-20261212`)
 - [ ] **Day 2 (2026-12-13)** — New Classic Maze Presets (`Cross`, `Spiral`, `Checkerboard`, `Fortress`) + maze preview thumbnail on Menu screen + MCP `list_mazes` tool.
 - [ ] **Day 3 (2026-12-14)** — Deterministic Replay Recorder & Playback (`ReplayLog` in `snake-core`), export/import replay JSON via MCP, and instant Replay Mode button on Game Over.
 - [ ] **Day 4 (2026-12-15)** — Daily Challenge Mode (date-seeded deterministic board/maze/rules per `YYYY-MM-DD`) + Daily Challenge banner & MCP `daily_challenge` tool.

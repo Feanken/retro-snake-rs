@@ -5,10 +5,11 @@ A classic 2000s mobile Snake game built in Rust with a modernized retro handheld
 ## Features
 
 - **Classic 2000s Handheld Feel**: Backlit LCD pixel matrix, subtle CRT/LCD scanlines (`[C]`), signal & battery bezel icons, directional snake eyes, flicking tongue, and tapered tail.
-- **4 Retro Themes**: `Nokia 3310 LCD`, `Amber CRT`, `Cyber Mint`, and `Pocket Slate`.
+- **6 Retro Themes**: `Nokia 3310 LCD`, `Amber CRT`, `Cyber Mint`, `Pocket Slate`, `GameBoy Pocket`, and `Virtual Red`.
 - **Classic Maze Presets**: `Open`, `Box`, `Tunnel`, and `Pillars` obstacle layouts (`[L]` or `MAZE` button).
-- **Combo Multiplier & Achievements**: Up to **4x** combo multiplier for rapid eating, floating score popups, particle bursts, screen shake, and 6 unlockable achievements.
-- **Pure-Rust Chiptune SFX**: In-memory square-wave WAV synthesizer for eat, bonus, turn, and game-over beeps (`[V]` or `SFX` toggle).
+- **Retro Power-Ups**: Spawns every 7 foods eaten — `Shield` (`S`, auto-deflects 1 lethal collision), `Slow-Mo` (`T`, temporary precision slowdown), and `2x Score` (`D`/`2`, doubles food & bonus points).
+- **Combo Multiplier & Achievements**: Up to **4x** combo multiplier for rapid eating, floating score popups, particle bursts, screen shake, and 8 unlockable achievements.
+- **Pure-Rust Chiptune SFX**: In-memory square-wave WAV synthesizer for eat, bonus, power-up, shield-save, turn, and game-over beeps (`[V]` or `SFX` toggle).
 - **Desktop + Mobile Controls**: Keyboard, clickable D-Pad, and touch/mouse-drag swipe gestures directly on the LCD screen.
 - **MCP Server (`retro-snake-mcp`)**: JSON-RPC 2.0 over stdio with built-in `auto_step` autopilot and `get_valid_moves`.
 
