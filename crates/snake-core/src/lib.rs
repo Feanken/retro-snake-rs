@@ -2,7 +2,7 @@ pub mod game;
 pub mod theme;
 
 pub use game::{
-    Achievement, BonusFood, Direction, GameConfig, GameMode, GameStatus, MazePreset, Point,
-    SnakeGame, TickEvent,
+    Achievement, ActivePowerUp, BonusFood, Direction, GameConfig, GameMode, GameStatus, MazePreset,
+    Point, PowerUpItem, PowerUpKind, SnakeGame, TickEvent,
 };
 pub use theme::{RetroTheme, ThemeId};

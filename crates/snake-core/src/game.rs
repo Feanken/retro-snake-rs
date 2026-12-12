@@ -76,10 +76,74 @@ pub enum GameStatus {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum PowerUpKind {
+    Shield,
+    SlowMo,
+    DoubleScore,
+}
+
+impl PowerUpKind {
+    pub const ALL: [PowerUpKind; 3] = [
+        PowerUpKind::Shield,
+        PowerUpKind::SlowMo,
+        PowerUpKind::DoubleScore,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PowerUpKind::Shield => "SHIELD",
+            PowerUpKind::SlowMo => "SLOW-MO",
+            PowerUpKind::DoubleScore => "2X SCORE",
+        }
+    }
+
+    pub fn short_tag(self) -> &'static str {
+        match self {
+            PowerUpKind::Shield => "S",
+            PowerUpKind::SlowMo => "T",
+            PowerUpKind::DoubleScore => "2",
+        }
+    }
+
+    pub fn ascii_char(self) -> char {
+        match self {
+            PowerUpKind::Shield => 'S',
+            PowerUpKind::SlowMo => 'T',
+            PowerUpKind::DoubleScore => 'D',
+        }
+    }
+
+    pub fn duration_ticks(self) -> u32 {
+        match self {
+            PowerUpKind::Shield => 0,
+            PowerUpKind::SlowMo => 30,
+            PowerUpKind::DoubleScore => 35,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PowerUpItem {
+    pub pos: Point,
+    pub kind: PowerUpKind,
+    pub ticks_remaining: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivePowerUp {
+    pub kind: PowerUpKind,
+    pub ticks_remaining: u32,
+    pub max_ticks: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TickEvent {
     Moved,
     AteFood,
     AteBonusFood,
+    AtePowerUp(PowerUpKind),
+    ShieldSaved,
     GameOver,
     Ignored,
 }
@@ -202,9 +266,22 @@ pub enum Achievement {
     CenturyClub,
     SpeedDemon,
     LongBoi,
+    PowerCollector,
+    ShieldSurvivor,
 }
 
 impl Achievement {
+    pub const ALL: [Achievement; 8] = [
+        Achievement::FirstBite,
+        Achievement::ComboMaster,
+        Achievement::BonusHunter,
+        Achievement::CenturyClub,
+        Achievement::SpeedDemon,
+        Achievement::LongBoi,
+        Achievement::PowerCollector,
+        Achievement::ShieldSurvivor,
+    ];
+
     pub fn title(self) -> &'static str {
         match self {
             Achievement::FirstBite => "FIRST BITE!",
@@ -213,6 +290,8 @@ impl Achievement {
             Achievement::CenturyClub => "100+ SCORE CLUB!",
             Achievement::SpeedDemon => "SPEED 5 DEMON!",
             Achievement::LongBoi => "LENGTH 15+!",
+            Achievement::PowerCollector => "POWER-UP COLLECTOR!",
+            Achievement::ShieldSurvivor => "CLOSE CALL SAVED!",
         }
     }
 }
@@ -226,6 +305,14 @@ pub struct SnakeGame {
     input_queue: VecDeque<Direction>,
     pub food: Point,
     pub bonus_food: Option<BonusFood>,
+    #[serde(default)]
+    pub power_up: Option<PowerUpItem>,
+    #[serde(default)]
+    pub active_power_up: Option<ActivePowerUp>,
+    #[serde(default)]
+    pub shield_charges: u8,
+    #[serde(default)]
+    pub power_ups_collected: u32,
     #[serde(default)]
     pub obstacles: Vec<Point>,
     pub score: u32,
@@ -263,6 +350,10 @@ impl SnakeGame {
             input_queue: VecDeque::with_capacity(2),
             food: Point::new(0, 0),
             bonus_food: None,
+            power_up: None,
+            active_power_up: None,
+            shield_charges: 0,
+            power_ups_collected: 0,
             obstacles: Vec::new(),
             score: 0,
             high_score: 0,
@@ -297,6 +388,10 @@ impl SnakeGame {
             .maze
             .generate(self.config.width, self.config.height);
         self.bonus_food = None;
+        self.power_up = None;
+        self.active_power_up = None;
+        self.shield_charges = 0;
+        self.power_ups_collected = 0;
         self.score = 0;
         self.ticks = 0;
         self.foods_eaten = 0;
@@ -391,6 +486,36 @@ impl SnakeGame {
         true
     }
 
+    pub fn is_double_score_active(&self) -> bool {
+        matches!(
+            self.active_power_up,
+            Some(ActivePowerUp {
+                kind: PowerUpKind::DoubleScore,
+                ticks_remaining,
+                ..
+            }) if ticks_remaining > 0
+        )
+    }
+
+    pub fn is_slow_mo_active(&self) -> bool {
+        matches!(
+            self.active_power_up,
+            Some(ActivePowerUp {
+                kind: PowerUpKind::SlowMo,
+                ticks_remaining,
+                ..
+            }) if ticks_remaining > 0
+        )
+    }
+
+    pub fn score_multiplier(&self) -> u32 {
+        if self.is_double_score_active() {
+            2
+        } else {
+            1
+        }
+    }
+
     pub fn tick_interval_secs(&self) -> f32 {
         let base = match self.config.speed_level {
             1 => 0.24,
@@ -400,7 +525,63 @@ impl SnakeGame {
             _ => 0.082,
         };
         let speed_up = (self.foods_eaten as f32 * 0.002).min(0.035);
-        (base - speed_up).max(0.055)
+        let mut interval = (base - speed_up).max(0.055);
+        if self.is_slow_mo_active() {
+            interval = (interval * 1.45).min(0.36);
+        }
+        interval
+    }
+
+    fn resolve_next_head(&self, head: Point, dir: Direction) -> Option<Point> {
+        let (dx, dy) = dir.delta();
+        let mut nx = head.x + dx;
+        let mut ny = head.y + dy;
+
+        match self.config.mode {
+            GameMode::ClassicWalls => {
+                if nx < 0 || nx >= self.config.width || ny < 0 || ny >= self.config.height {
+                    return None;
+                }
+            }
+            GameMode::WrapAround => {
+                nx = nx.rem_euclid(self.config.width);
+                ny = ny.rem_euclid(self.config.height);
+            }
+        }
+
+        let next = Point::new(nx, ny);
+        if self.obstacles.contains(&next) {
+            return None;
+        }
+        Some(next)
+    }
+
+    fn try_shield_save(&mut self, head: Point) -> TickEvent {
+        if self.shield_charges == 0 {
+            self.status = GameStatus::GameOver;
+            return TickEvent::GameOver;
+        }
+
+        self.shield_charges -= 1;
+        self.input_queue.clear();
+        self.ticks += 1;
+        self.recent_unlock = None;
+        self.last_points_earned = 0;
+
+        if let Some(&safe_dir) = self.valid_directions().first() {
+            self.direction = safe_dir;
+            if let Some(safe_head) = self.resolve_next_head(head, safe_dir) {
+                self.snake.push_front(safe_head);
+                if safe_head == self.food {
+                    self.spawn_food();
+                } else {
+                    self.snake.pop_back();
+                }
+            }
+        }
+
+        self.unlock_achievement(Achievement::ShieldSurvivor);
+        TickEvent::ShieldSaved
     }
 
     pub fn tick(&mut self) -> TickEvent {
@@ -417,30 +598,13 @@ impl SnakeGame {
             None => return TickEvent::Ignored,
         };
 
-        let (dx, dy) = self.direction.delta();
-        let mut nx = head.x + dx;
-        let mut ny = head.y + dy;
+        let Some(next_head) = self.resolve_next_head(head, self.direction) else {
+            return self.try_shield_save(head);
+        };
 
-        match self.config.mode {
-            GameMode::ClassicWalls => {
-                if nx < 0 || nx >= self.config.width || ny < 0 || ny >= self.config.height {
-                    self.status = GameStatus::GameOver;
-                    return TickEvent::GameOver;
-                }
-            }
-            GameMode::WrapAround => {
-                nx = nx.rem_euclid(self.config.width);
-                ny = ny.rem_euclid(self.config.height);
-            }
-        }
-
-        let next_head = Point::new(nx, ny);
-        if self.obstacles.contains(&next_head) {
-            self.status = GameStatus::GameOver;
-            return TickEvent::GameOver;
-        }
         let will_eat_food = next_head == self.food;
         let will_eat_bonus = self.bonus_food.map(|b| b.pos == next_head).unwrap_or(false);
+        let will_eat_power_up = self.power_up.map(|p| p.pos == next_head).unwrap_or(false);
 
         // Tail vacates its cell unless the snake grows this tick.
         let body_len_to_check = if will_eat_food || will_eat_bonus {
@@ -455,8 +619,7 @@ impl SnakeGame {
             .take(body_len_to_check)
             .any(|&seg| seg == next_head)
         {
-            self.status = GameStatus::GameOver;
-            return TickEvent::GameOver;
+            return self.try_shield_save(head);
         }
 
         self.snake.push_front(next_head);
@@ -471,10 +634,49 @@ impl SnakeGame {
             }
         }
 
+        let mult = self.score_multiplier();
+        if let Some(mut active) = self.active_power_up {
+            if active.ticks_remaining <= 1 {
+                self.active_power_up = None;
+            } else {
+                active.ticks_remaining -= 1;
+                self.active_power_up = Some(active);
+            }
+        }
+
+        if let Some(mut item) = self.power_up {
+            if will_eat_power_up {
+                self.snake.pop_back();
+                self.power_up = None;
+                self.power_ups_collected += 1;
+                match item.kind {
+                    PowerUpKind::Shield => {
+                        self.shield_charges = (self.shield_charges + 1).min(2);
+                    }
+                    PowerUpKind::SlowMo | PowerUpKind::DoubleScore => {
+                        let dur = item.kind.duration_ticks();
+                        self.active_power_up = Some(ActivePowerUp {
+                            kind: item.kind,
+                            ticks_remaining: dur,
+                            max_ticks: dur,
+                        });
+                    }
+                }
+                self.unlock_achievement(Achievement::PowerCollector);
+                return TickEvent::AtePowerUp(item.kind);
+            } else if item.ticks_remaining <= 1 {
+                self.power_up = None;
+            } else {
+                item.ticks_remaining -= 1;
+                self.power_up = Some(item);
+            }
+        }
+
         if let Some(mut bonus) = self.bonus_food {
             if will_eat_bonus {
-                self.score += bonus.points;
-                self.last_points_earned = bonus.points;
+                let bonus_pts = bonus.points * mult;
+                self.score += bonus_pts;
+                self.last_points_earned = bonus_pts;
                 if self.score > self.high_score {
                     self.high_score = self.score;
                 }
@@ -498,7 +700,7 @@ impl SnakeGame {
                 1
             };
             self.combo_ticks_remaining = 24;
-            let pts = 10 * self.config.speed_level as u32 * self.combo;
+            let pts = 10 * self.config.speed_level as u32 * self.combo * mult;
             self.score += pts;
             self.last_points_earned = pts;
             if self.score > self.high_score {
@@ -507,6 +709,9 @@ impl SnakeGame {
             self.spawn_food();
             if self.foods_eaten % 5 == 0 && self.bonus_food.is_none() {
                 self.spawn_bonus_food();
+            }
+            if self.foods_eaten % 7 == 0 && self.power_up.is_none() {
+                self.spawn_power_up();
             }
             self.unlock_achievement(Achievement::FirstBite);
             if self.combo >= 4 {
@@ -550,8 +755,10 @@ impl SnakeGame {
 
     fn random_free_cell(&mut self) -> Option<Point> {
         let total = (self.config.width * self.config.height) as usize;
-        let occupied =
-            self.snake.len() + self.obstacles.len() + usize::from(self.bonus_food.is_some());
+        let occupied = self.snake.len()
+            + self.obstacles.len()
+            + usize::from(self.bonus_food.is_some())
+            + usize::from(self.power_up.is_some());
         if occupied >= total {
             return None;
         }
@@ -564,7 +771,8 @@ impl SnakeGame {
                 let is_obstacle = self.obstacles.contains(&p);
                 let is_food = p == self.food;
                 let is_bonus = self.bonus_food.map(|b| b.pos == p).unwrap_or(false);
-                if !is_snake && !is_obstacle && !is_food && !is_bonus {
+                let is_power = self.power_up.map(|u| u.pos == p).unwrap_or(false);
+                if !is_snake && !is_obstacle && !is_food && !is_bonus && !is_power {
                     free_cells.push(p);
                 }
             }
@@ -594,16 +802,40 @@ impl SnakeGame {
         }
     }
 
+    fn spawn_power_up(&mut self) {
+        if let Some(cell) = self.random_free_cell() {
+            let idx = (self.next_rand() as usize) % PowerUpKind::ALL.len();
+            let kind = PowerUpKind::ALL[idx];
+            self.power_up = Some(PowerUpItem {
+                pos: cell,
+                kind,
+                ticks_remaining: 40,
+            });
+        }
+    }
+
     pub fn render_ascii(&self) -> String {
         let mut out = String::new();
+        let mut pwr_info = String::new();
+        if self.shield_charges > 0 {
+            pwr_info.push_str(&format!("  SHD:{}", self.shield_charges));
+        }
+        if let Some(active) = self.active_power_up {
+            pwr_info.push_str(&format!(
+                "  PWR:{}({})",
+                active.kind.label(),
+                active.ticks_remaining
+            ));
+        }
         out.push_str(&format!(
-            "SCORE: {:04}  HI: {:04}  MODE: {}  MAZE: {}  SPD: {}  STATUS: {:?}\n",
+            "SCORE: {:04}  HI: {:04}  MODE: {}  MAZE: {}  SPD: {}  STATUS: {:?}{}\n",
             self.score,
             self.high_score,
             self.config.mode.label(),
             self.config.maze.label(),
             self.config.speed_level,
-            self.status
+            self.status,
+            pwr_info
         ));
         out.push('+');
         for _ in 0..self.config.width {
@@ -625,6 +857,8 @@ impl SnakeGame {
                     '*'
                 } else if self.bonus_food.map(|b| b.pos == p).unwrap_or(false) {
                     '$'
+                } else if let Some(pwr) = self.power_up.filter(|u| u.pos == p) {
+                    pwr.kind.ascii_char()
                 } else {
                     ' '
                 };
