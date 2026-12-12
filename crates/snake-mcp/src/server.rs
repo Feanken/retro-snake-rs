@@ -209,7 +209,7 @@ impl McpServer {
             },
             {
                 "name": "get_stats",
-                "description": "Get compact gameplay statistics (score, high_score, combo, length, foods_eaten, ticks, speed, mode, status, achievements).",
+                "description": "Get compact gameplay statistics (score, high_score, combo, length, foods_eaten, ticks, speed, mode, maze, status, power-ups, achievements).",
                 "inputSchema": { "type": "object", "properties": {} }
             },
             {
@@ -332,6 +332,10 @@ impl McpServer {
                     "mode": self.game.config.mode,
                     "maze": self.game.config.maze,
                     "status": self.game.status,
+                    "shield_charges": self.game.shield_charges,
+                    "power_ups_collected": self.game.power_ups_collected,
+                    "active_power_up": self.game.active_power_up,
+                    "power_up": self.game.power_up,
                     "achievements": self.game.unlocked_achievements,
                 });
                 Self::ok_text(serde_json::to_string_pretty(&stats).unwrap_or_default())
@@ -368,11 +372,18 @@ impl McpServer {
 
     fn pick_autopilot_dir(&self) -> Option<Direction> {
         let head = self.game.snake.front().copied()?;
-        let target = self
-            .game
-            .bonus_food
-            .map(|b| b.pos)
-            .unwrap_or(self.game.food);
+        let target = if let Some(b) = self.game.bonus_food {
+            b.pos
+        } else if let Some(pwr) = self.game.power_up {
+            let dist = (head.x - pwr.pos.x).abs() + (head.y - pwr.pos.y).abs();
+            if dist <= 6 {
+                pwr.pos
+            } else {
+                self.game.food
+            }
+        } else {
+            self.game.food
+        };
         let valid = self.game.valid_directions();
         valid.into_iter().min_by_key(|dir| {
             let (dx, dy) = dir.delta();
@@ -483,5 +494,25 @@ mod tests {
         let av: Value = serde_json::from_str(&auto_resp).unwrap();
         assert_eq!(av["result"]["isError"], false);
         assert_eq!(srv.game.ticks, 15);
+    }
+
+    #[test]
+    fn mcp_get_stats_reports_power_up_fields() {
+        let mut srv = McpServer::new();
+        srv.handle_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"new_game","arguments":{}}}"#,
+        );
+        srv.game.shield_charges = 1;
+        let stats_resp = srv
+            .handle_line(
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_stats","arguments":{}}}"#,
+            )
+            .unwrap();
+        let sv: Value = serde_json::from_str(&stats_resp).unwrap();
+        assert_eq!(sv["result"]["isError"], false);
+        let text = sv["result"]["content"][0]["text"].as_str().unwrap();
+        let parsed: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(parsed["shield_charges"], 1);
+        assert_eq!(parsed["power_ups_collected"], 0);
     }
 }
